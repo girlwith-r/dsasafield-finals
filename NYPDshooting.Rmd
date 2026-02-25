@@ -1,0 +1,139 @@
+---
+title: "Concentration of NYPD Shooting Incidents Across the Borough"
+author: "R.Patacsil"
+date: "2026-02-09"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+## Introduction and Question
+The purpose of this report is to import, tidy, NYPD Shooting Incident (Historic). Is the high volume of NYPD shooting incidents consistently concentrated in a single borough over time, or does the concentration shift across boroughs?
+
+## Import libraries
+```{r setup}
+library(tidyverse)
+library(lubridate)
+```
+
+## Data Import and Tidying
+
+```{r import_nypd_data}
+df <- read_csv("https://data.cityofnewyork.us/api/views/98wc-x49t/rows.csv?accessType=DOWNLOAD")
+
+# Display summary statistics 
+head(df,5)
+tail(df,5)
+summary(df)
+```
+The NYPD Shooting Incident raw dataset contains 23,900+ records and 13+ variables. Each observation represents a single reported shooting incident in New York City. The following are the variables needed for this analysis:
+
+OCCUR_DATE: Date which the shooting occurred.
+
+BORO: Borough where the incident occurred.
+
+INCIDENT_KEY: Unique identifier for each incident
+
+
+```{r select_variables}
+# Select variables needed for the analysis
+shooting_data <- df %>%
+select(
+INCIDENT_KEY,
+OCCUR_DATE,
+BORO,
+)
+```
+
+```{r annual_data}
+annual_boro <- shooting_data %>%
+  mutate(OCCUR_DATE=mdy(OCCUR_DATE),
+  year = year(OCCUR_DATE)) %>%
+  count(year,BORO,name="incidents")
+
+#total incidents per year
+annual_total <- annual_boro %>%
+  group_by(year) %>%
+  summarise(total=sum(incidents),.groups="drop")
+
+#merge + compute share
+annual_boro <- annual_boro %>%
+  left_join(annual_total, by = "year") %>%
+  mutate(share = incidents / total)
+annual_boro
+```
+
+## Analysis
+```{r borough_share}
+top_boro_annual <- annual_boro %>%
+  group_by(year)%>%
+  slice_max(share,n=1,with_ties = FALSE)
+
+top_boro_annual
+
+# visualize the share of shooting incidents by borough over time
+ggplot(annual_boro, aes(x = year, y = incidents, color = BORO)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  labs(
+    title = "Annual NYPD Shooting Incidents by Borough",
+    x = "Year",
+    y = "Number of Incidents",
+    color = "Borough"
+  ) +
+  theme_minimal()
+
+```
+While Brooklyn historically had the highest number of shooting incidents, the gap between Brooklyn and the Bronx narrows over time, especially after the 2020 spike.
+
+## Statistical Model
+Negative binomial model which focuses on counts not shares is used to answer the question which boroughs have higher baseline incident volumes. The glm function from MASS package was used as it fits generalized linear models.
+
+```{r neg_bin}
+library(MASS)
+
+annual_boro <- annual_boro %>%
+  mutate(t = year - min(year))
+
+m_concentration <- glm.nb(
+  incidents ~ BORO + t + BORO:t,
+  data = annual_boro
+)
+
+summary(m_concentration)
+exp(coef(m_concentration))  # incidence rate ratios
+
+```
+Shooting incidents remain concentrated in Brooklyn relative to the Bronx. However, Brooklyn's relative dominance is declining over time at at a statistically significant rate. While it has 77% more incidents (IRR = 1.77) than the Bronx, the gap narrows slightly each year.
+
+\newpage
+
+```{r pred}
+#Observed vs Predicted Shooting Incidents of Each Borough
+annual_boro$pred <- predict(m_concentration, type = "response")
+ggplot(annual_boro, aes(x = incidents, y = pred, color = BORO)) +
+  geom_point() +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  labs(
+    title = "Observed vs Predicted Shooting Incidents",
+    x = "Observed Incidents",
+    y = "Predicted Incidents"
+  ) +
+  theme_minimal()
+
+```
+The model predicts Staten Island’s incident counts very well, as the points fall very close to the reference line. There is slightly more spread for Queens and Manhattan, but no strong systematic bias. The model slightly underpredicts the surge years for the Bronx and Brooklyn.
+
+## Conclusion
+This report concludes that shooting incidents in New York are not evenly distributed across the borough but are persistently concentrated in Bronx and Brooklyn. Negative binomial modeling results show that there is higher volume in Brooklyn than Bronx, while Manhattan, Queens and Staten Island consistently recorded fewer incidents.
+
+## Source of Bias
+The first bias I'm seeing here is the reporting likelihood  may differ by borough, which could exaggerate apparent concentration in areas with greater police presence. Another bias is in terms of population size. I modeled raw incident counts, not rates per population. Brooklyn and Bronx have larger populations so they appear more dominant in incident counts here.
+
+
+## References
+https://data.cityofnewyork.us/api/views/98wc-x49t/rows.csv?accessType=DOWNLOAD
+
+https://www.citypopulation.de/en/usa/newyorkcity/
+
+https://www.rdocumentation.org/packages/MASS/versions/7.3-65/topics/glm.nb
